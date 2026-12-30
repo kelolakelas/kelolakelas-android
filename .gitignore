@@ -1,0 +1,22 @@
+# Android / Gradle
+.DS_Store
+*.iml
+.gradle/
+.idea/
+local.properties
+build/
+app/build/
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.keystore
+*.jks
+
+# Secrets / Firebase local config
+google-services.json
+.env
+.env.*
