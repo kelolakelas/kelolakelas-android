@@ -133,35 +133,38 @@ class ParentMvpTest {
         val capturedIds = mutableListOf<String>()
         var attempts = 0
         server.dispatcher = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest): MockResponse = when {
-                request.path == "/api/v1/chat/conversations/conv-notif" -> MockResponse().setResponseCode(200).setBody(
-                    """{"status":"success","data":{"id":"conv-notif","tenant_id":"t1","kind":"notification","unread_count":1}}"""
-                )
-                request.path == "/api/v1/chat/conversations/conv-notif/messages" && request.method == "GET" ->
-                    MockResponse().setResponseCode(200).setBody("""{"status":"success","data":[]}""")
-                request.path == "/api/v1/chat/conversations/conv-notif/read" ->
-                    MockResponse().setResponseCode(200).setBody("""{"status":"success","data":null}""")
-                request.path == "/api/v1/chat/conversations/conv-staff" -> MockResponse().setResponseCode(200).setBody(
-                    """{"status":"success","data":{"id":"conv-staff","tenant_id":"t1","kind":"staff","unread_count":0}}"""
-                )
-                request.path == "/api/v1/chat/conversations/conv-staff/messages" && request.method == "GET" ->
-                    MockResponse().setResponseCode(200).setBody("""{"status":"success","data":[]}""")
-                request.path == "/api/v1/chat/conversations/conv-staff/read" ->
-                    MockResponse().setResponseCode(200).setBody("""{"status":"success","data":null}""")
-                request.path == "/api/v1/chat/conversations/conv-staff/messages" && request.method == "POST" -> {
-                    val body = request.body.readUtf8()
-                    val match = Regex("\"client_message_id\":\"([^\"]+)\"").find(body)
-                    match?.groupValues?.get(1)?.let { capturedIds.add(it) }
-                    attempts += 1
-                    if (attempts == 1) {
-                        MockResponse().setResponseCode(503).setBody("""{"status":"error","message":"down"}""")
-                    } else {
-                        MockResponse().setResponseCode(201).setBody(
-                            """{"status":"success","data":{"id":"m-1","conversation_id":"conv-staff","sender_kind":"parent","body":"Halo guru","client_message_id":"retry-key-1","created_at":"2026-12-30T10:00:00Z"}}"""
-                        )
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path?.substringBefore('?')
+                return when {
+                    path == "/api/v1/chat/conversations/conv-notif" -> MockResponse().setResponseCode(200).setBody(
+                        """{"status":"success","data":{"id":"conv-notif","tenant_id":"t1","kind":"notification","unread_count":1}}"""
+                    )
+                    path == "/api/v1/chat/conversations/conv-notif/messages" && request.method == "GET" ->
+                        MockResponse().setResponseCode(200).setBody("""{"status":"success","data":[]}""")
+                    path == "/api/v1/chat/conversations/conv-notif/read" ->
+                        MockResponse().setResponseCode(200).setBody("""{"status":"success","data":null}""")
+                    path == "/api/v1/chat/conversations/conv-staff" -> MockResponse().setResponseCode(200).setBody(
+                        """{"status":"success","data":{"id":"conv-staff","tenant_id":"t1","kind":"staff","unread_count":0}}"""
+                    )
+                    path == "/api/v1/chat/conversations/conv-staff/messages" && request.method == "GET" ->
+                        MockResponse().setResponseCode(200).setBody("""{"status":"success","data":[]}""")
+                    path == "/api/v1/chat/conversations/conv-staff/read" ->
+                        MockResponse().setResponseCode(200).setBody("""{"status":"success","data":null}""")
+                    path == "/api/v1/chat/conversations/conv-staff/messages" && request.method == "POST" -> {
+                        val body = request.body.readUtf8()
+                        val match = Regex("\"client_message_id\":\"([^\"]+)\"").find(body)
+                        match?.groupValues?.get(1)?.let { capturedIds.add(it) }
+                        attempts += 1
+                        if (attempts == 1) {
+                            MockResponse().setResponseCode(503).setBody("""{"status":"error","message":"down"}""")
+                        } else {
+                            MockResponse().setResponseCode(201).setBody(
+                                """{"status":"success","data":{"id":"m-1","conversation_id":"conv-staff","sender_kind":"parent","body":"Halo guru","client_message_id":"retry-key-1","created_at":"2026-12-30T10:00:00Z"}}"""
+                            )
+                        }
                     }
+                    else -> MockResponse().setResponseCode(404)
                 }
-                else -> MockResponse().setResponseCode(404)
             }
         }
 
