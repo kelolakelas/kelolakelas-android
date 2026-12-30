@@ -281,6 +281,86 @@ class KelolaKelasApiClient(
     suspend fun mintChatWsTicket(): com.kelolakelas.app.core.model.WsTicketResponse =
         sendAuthenticated("/api/v1/chat/ws-tickets", "POST", "{}")
 
+    // --- Teacher & Tenant Ops ---
+
+    suspend fun listSessionAttendees(sessionId: String): List<com.kelolakelas.app.core.model.SessionAttendeeDto> =
+        sendAuthenticated("/api/v1/sessions/$sessionId/attendees", "GET")
+
+    suspend fun submitBulkAttendance(
+        request: com.kelolakelas.app.core.model.BulkAttendanceRequest,
+    ): com.kelolakelas.app.core.model.BulkAttendanceResponse =
+        sendAuthenticated("/api/v1/attendance/bulk", "POST", json.encodeToString(request))
+
+    suspend fun rescheduleSession(
+        sessionId: String,
+        request: com.kelolakelas.app.core.model.RescheduleSessionRequest,
+    ): com.kelolakelas.app.core.model.SessionDto =
+        sendAuthenticated("/api/v1/sessions/$sessionId/reschedule", "POST", json.encodeToString(request))
+
+    suspend fun assignSubstituteTutor(
+        sessionId: String,
+        tutorId: String,
+    ): com.kelolakelas.app.core.model.SessionDto =
+        sendAuthenticated(
+            "/api/v1/sessions/$sessionId/substitute-tutor",
+            "PATCH",
+            json.encodeToString(com.kelolakelas.app.core.model.SubstituteTutorRequest(tutorId)),
+        )
+
+    suspend fun listTutors(): com.kelolakelas.app.core.model.PaginatedResponse<com.kelolakelas.app.core.model.TutorOptionDto> =
+        sendAuthenticated("/api/v1/tutors?page=1&page_size=100", "GET")
+
+    suspend fun createReport(request: com.kelolakelas.app.core.model.CreateReportRequest): com.kelolakelas.app.core.model.ReportDto =
+        sendAuthenticated("/api/v1/reports", "POST", json.encodeToString(request))
+
+    suspend fun updateReport(
+        reportId: String,
+        request: com.kelolakelas.app.core.model.UpdateReportRequest,
+    ): com.kelolakelas.app.core.model.ReportDto =
+        sendAuthenticated("/api/v1/reports/$reportId", "PATCH", json.encodeToString(request))
+
+    suspend fun deleteReport(reportId: String) {
+        val raw = executeAuthenticatedRaw("/api/v1/reports/$reportId", "DELETE", null, allowRefreshRetry = true)
+        ensureSuccess(raw)
+    }
+
+    suspend fun listScheduleRequests(status: String? = null): List<com.kelolakelas.app.core.model.ScheduleRequestDto> {
+        val suffix = if (!status.isNullOrBlank()) "?status=$status" else ""
+        return sendAuthenticated("/api/v1/schedule-requests$suffix", "GET")
+    }
+
+    suspend fun getScheduleRequest(id: String): com.kelolakelas.app.core.model.ScheduleRequestDto =
+        sendAuthenticated("/api/v1/schedule-requests/$id", "GET")
+
+    suspend fun approveScheduleRequest(
+        id: String,
+        payload: com.kelolakelas.app.core.model.ApproveScheduleRequestPayload,
+    ) {
+        val raw = executeAuthenticatedRaw(
+            path = "/api/v1/schedule-requests/$id/approve",
+            method = "POST",
+            jsonBody = json.encodeToString(payload),
+            allowRefreshRetry = true,
+        )
+        ensureSuccess(raw)
+    }
+
+    suspend fun rejectScheduleRequest(
+        id: String,
+        payload: com.kelolakelas.app.core.model.RejectScheduleRequestPayload,
+    ) {
+        val raw = executeAuthenticatedRaw(
+            path = "/api/v1/schedule-requests/$id/reject",
+            method = "POST",
+            jsonBody = json.encodeToString(payload),
+            allowRefreshRetry = true,
+        )
+        ensureSuccess(raw)
+    }
+
+    suspend fun sendScheduleRequestPaymentLink(id: String): com.kelolakelas.app.core.model.ChatMessageDto =
+        sendAuthenticated("/api/v1/schedule-requests/$id/send-payment-link", "POST", "{}")
+
     private suspend inline fun <reified T> sendPublic(
         path: String,
         method: String,
