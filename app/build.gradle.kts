@@ -15,26 +15,9 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "1.0.0"
+        buildConfigField("String", "API_BASE_URL", "\"https://api.kelolakelas.com\"")
+        buildConfigField("String", "ENV_NAME", "\"production\"")
         buildConfigField("String", "WEB_BASE_URL", "\"https://www.kelolakelas.com\"")
-    }
-
-    flavorDimensions += "env"
-    productFlavors {
-        create("dev") {
-            dimension = "env"
-            buildConfigField("String", "API_BASE_URL", "\"https://dev-api.kelolakelas.com\"")
-            buildConfigField("String", "ENV_NAME", "\"dev\"")
-        }
-        create("staging") {
-            dimension = "env"
-            buildConfigField("String", "API_BASE_URL", "\"https://staging-api.kelolakelas.com\"")
-            buildConfigField("String", "ENV_NAME", "\"staging\"")
-        }
-        create("prod") {
-            dimension = "env"
-            buildConfigField("String", "API_BASE_URL", "\"https://api.kelolakelas.com\"")
-            buildConfigField("String", "ENV_NAME", "\"production\"")
-        }
     }
 
     buildTypes {
