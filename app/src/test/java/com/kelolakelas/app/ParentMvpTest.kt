@@ -194,7 +194,7 @@ class ParentMvpTest {
             override fun connect(url: String, listener: WebSocketListener): WebSocket {
                 connectedUrls.add(url)
                 return object : WebSocket {
-                    override fun request(): Request = Request.Builder().url("https://dev-api.kelolakelas.com").build()
+                    override fun request(): Request = Request.Builder().url("https://api.kelolakelas.com").build()
                     override fun queueSize(): Long = 0
                     override fun send(text: String): Boolean = false
                     override fun send(bytes: ByteString): Boolean = false
@@ -208,7 +208,7 @@ class ParentMvpTest {
         }
 
         val ws = ChatWebSocketManager(
-            apiBaseUrl = "https://dev-api.kelolakelas.com",
+            apiBaseUrl = "https://api.kelolakelas.com",
             mintTicket = { "ticket-${tickets.incrementAndGet()}" },
             restCatchUp = { catchUps.incrementAndGet() },
             transport = transport,
@@ -223,8 +223,8 @@ class ParentMvpTest {
         assertTrue(closedCount.get() >= 1)
         assertEquals(
             listOf(
-                "wss://dev-api.kelolakelas.com/api/v1/chat/ws?ticket=ticket-1",
-                "wss://dev-api.kelolakelas.com/api/v1/chat/ws?ticket=ticket-2",
+                "wss://api.kelolakelas.com/api/v1/chat/ws?ticket=ticket-1",
+                "wss://api.kelolakelas.com/api/v1/chat/ws?ticket=ticket-2",
             ),
             connectedUrls,
         )

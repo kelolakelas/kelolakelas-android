@@ -5,7 +5,7 @@ KelolaKelas unified native Android app (**Kotlin / Jetpack Compose / Coroutines*
 - **Application ID:** `com.kelolakelas.app`
 - **Minimum SDK:** `26` (Android 8.0), **Target/Compile SDK:** `35`
 - **App Links:** `https://www.kelolakelas.com`, `https://kelolakelas.com` (fallback scheme `kelolakelas://`)
-- **Product Flavors:** `dev` (`https://dev-api.kelolakelas.com`), `staging` (`https://staging-api.kelolakelas.com`), `prod` (`https://api.kelolakelas.com`)
+- **Environment:** `production` (`https://api.kelolakelas.com`)
 
 ## Structure
 
@@ -16,7 +16,7 @@ KelolaKelas unified native Android app (**Kotlin / Jetpack Compose / Coroutines*
 ## Local Development
 
 ```bash
-gradle testDevDebugUnitTest lintDevDebug assembleDevDebug
+gradle testDebugUnitTest lintDebug assembleDebug
 ```
 
 No secrets or `google-services.json` are committed to this repository. Push notifications and App Links activate once Firebase/SHA-256 fingerprint configuration and `.well-known/assetlinks.json` env vars are provisioned.
