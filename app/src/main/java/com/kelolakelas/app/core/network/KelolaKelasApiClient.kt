@@ -135,6 +135,152 @@ class KelolaKelasApiClient(
             allowRefreshRetry = false,
         )
 
+    // --- Parent: Students ---
+
+    suspend fun listStudents(page: Int = 1, pageSize: Int = 50): com.kelolakelas.app.core.model.PaginatedResponse<com.kelolakelas.app.core.model.StudentDto> =
+        sendAuthenticated("/api/v1/students?page=$page&page_size=$pageSize", "GET")
+
+    suspend fun createStudent(payload: com.kelolakelas.app.core.model.StudentUpsertRequest): com.kelolakelas.app.core.model.StudentDto =
+        sendAuthenticated("/api/v1/students", "POST", json.encodeToString(payload))
+
+    suspend fun updateStudent(id: String, payload: com.kelolakelas.app.core.model.StudentUpsertRequest): com.kelolakelas.app.core.model.StudentDto =
+        sendAuthenticated("/api/v1/students/$id", "PATCH", json.encodeToString(payload))
+
+    suspend fun deleteStudent(id: String) {
+        val raw = executeAuthenticatedRaw("/api/v1/students/$id", "DELETE", null, allowRefreshRetry = true)
+        ensureSuccess(raw)
+    }
+
+    // --- Parent & Teacher: Progress ---
+
+    suspend fun listSessions(
+        from: String? = null,
+        to: String? = null,
+        studentId: String? = null,
+        mine: Boolean = false,
+        page: Int = 1,
+        pageSize: Int = 50,
+    ): com.kelolakelas.app.core.model.PaginatedResponse<com.kelolakelas.app.core.model.SessionDto> {
+        val params = buildList {
+            add("page=$page")
+            add("page_size=$pageSize")
+            if (!from.isNullOrBlank()) add("from=$from")
+            if (!to.isNullOrBlank()) add("to=$to")
+            if (!studentId.isNullOrBlank()) add("student_id=$studentId")
+            if (mine) add("mine=true")
+        }.joinToString("&")
+        return sendAuthenticated("/api/v1/sessions?$params", "GET")
+    }
+
+    suspend fun listAttendance(
+        studentId: String? = null,
+        enrollmentId: String? = null,
+        page: Int = 1,
+        pageSize: Int = 50,
+    ): com.kelolakelas.app.core.model.PaginatedResponse<com.kelolakelas.app.core.model.AttendanceDto> {
+        val params = buildList {
+            add("page=$page")
+            add("page_size=$pageSize")
+            if (!studentId.isNullOrBlank()) add("student_id=$studentId")
+            if (!enrollmentId.isNullOrBlank()) add("enrollment_id=$enrollmentId")
+        }.joinToString("&")
+        return sendAuthenticated("/api/v1/attendance?$params", "GET")
+    }
+
+    suspend fun listReports(
+        studentId: String? = null,
+        enrollmentId: String? = null,
+        page: Int = 1,
+        pageSize: Int = 50,
+    ): com.kelolakelas.app.core.model.PaginatedResponse<com.kelolakelas.app.core.model.ReportDto> {
+        val params = buildList {
+            add("page=$page")
+            add("page_size=$pageSize")
+            if (!studentId.isNullOrBlank()) add("student_id=$studentId")
+            if (!enrollmentId.isNullOrBlank()) add("enrollment_id=$enrollmentId")
+        }.joinToString("&")
+        return sendAuthenticated("/api/v1/reports?$params", "GET")
+    }
+
+    suspend fun getReport(id: String): com.kelolakelas.app.core.model.ReportDto =
+        sendAuthenticated("/api/v1/reports/$id", "GET")
+
+    // --- Parent: Enrollments & Billing ---
+
+    suspend fun listEnrollments(
+        studentId: String? = null,
+        page: Int = 1,
+        pageSize: Int = 50,
+    ): com.kelolakelas.app.core.model.PaginatedResponse<com.kelolakelas.app.core.model.EnrollmentDto> {
+        val params = buildList {
+            add("page=$page")
+            add("page_size=$pageSize")
+            if (!studentId.isNullOrBlank()) add("student_id=$studentId")
+        }.joinToString("&")
+        return sendAuthenticated("/api/v1/enrollments?$params", "GET")
+    }
+
+    suspend fun cancelEnrollment(id: String): com.kelolakelas.app.core.model.EnrollmentDto =
+        sendAuthenticated("/api/v1/enrollments/$id/cancel", "POST", "{}")
+
+    suspend fun listTransactions(
+        enrollmentId: String? = null,
+        studentId: String? = null,
+        page: Int = 1,
+        pageSize: Int = 50,
+    ): com.kelolakelas.app.core.model.PaginatedResponse<com.kelolakelas.app.core.model.BillingTransactionDto> {
+        val params = buildList {
+            add("page=$page")
+            add("page_size=$pageSize")
+            if (!enrollmentId.isNullOrBlank()) add("enrollment_id=$enrollmentId")
+            if (!studentId.isNullOrBlank()) add("student_id=$studentId")
+        }.joinToString("&")
+        return sendAuthenticated("/api/v1/billing/transactions?$params", "GET")
+    }
+
+    suspend fun getTransaction(id: String): com.kelolakelas.app.core.model.BillingTransactionDto =
+        sendAuthenticated("/api/v1/billing/transactions/$id", "GET")
+
+    // --- Chat ---
+
+    suspend fun listConversations(page: Int = 1, pageSize: Int = 20): List<com.kelolakelas.app.core.model.ConversationDto> =
+        sendAuthenticated("/api/v1/chat/conversations?page=$page&page_size=$pageSize", "GET")
+
+    suspend fun getConversation(id: String): com.kelolakelas.app.core.model.ConversationDto =
+        sendAuthenticated("/api/v1/chat/conversations/$id", "GET")
+
+    suspend fun listMessages(conversationId: String, limit: Int = 20, before: String? = null): List<com.kelolakelas.app.core.model.ChatMessageDto> {
+        val params = buildList {
+            add("limit=$limit")
+            if (!before.isNullOrBlank()) add("before=$before")
+        }.joinToString("&")
+        return sendAuthenticated("/api/v1/chat/conversations/$conversationId/messages?$params", "GET")
+    }
+
+    suspend fun sendMessage(
+        conversationId: String,
+        body: String,
+        clientMessageId: String,
+    ): com.kelolakelas.app.core.model.ChatMessageDto =
+        sendAuthenticated(
+            path = "/api/v1/chat/conversations/$conversationId/messages",
+            method = "POST",
+            jsonBody = json.encodeToString(com.kelolakelas.app.core.model.SendMessageRequest(body, clientMessageId)),
+        )
+
+    suspend fun markConversationRead(conversationId: String) {
+        val raw = executeAuthenticatedRaw(
+            path = "/api/v1/chat/conversations/$conversationId/read",
+            method = "POST",
+            jsonBody = "{}",
+            allowRefreshRetry = true,
+        )
+        ensureSuccess(raw)
+    }
+
+    suspend fun mintChatWsTicket(): com.kelolakelas.app.core.model.WsTicketResponse =
+        sendAuthenticated("/api/v1/chat/ws-tickets", "POST", "{}")
+
     private suspend inline fun <reified T> sendPublic(
         path: String,
         method: String,

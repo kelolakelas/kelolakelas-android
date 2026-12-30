@@ -29,23 +29,7 @@ import kotlinx.coroutines.launch
 
 @Composable
 fun ParentShellScreen(sessionManager: SessionManager, user: AuthMeResponse) {
-    val scope = rememberCoroutineScope()
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text("Halo, ${user.fullName}", style = MaterialTheme.typography.headlineMedium)
-        Text("Ringkasan jadwal, progres belajar, tagihan VA/QRIS, dan chat akan tersedia di sini.")
-        OutlinedButton(onClick = { scope.launch { sessionManager.logout(allDevices = false) } }) {
-            Text("Keluar dari Perangkat Ini")
-        }
-        TextButton(onClick = { scope.launch { sessionManager.logout(allDevices = true) } }) {
-            Text("Keluar dari Semua Perangkat")
-        }
-    }
+    ParentShellViewContent(sessionManager = sessionManager, user = user)
 }
 
 @Composable
