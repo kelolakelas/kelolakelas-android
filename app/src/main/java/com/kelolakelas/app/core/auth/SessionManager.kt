@@ -1,5 +1,7 @@
 package com.kelolakelas.app.core.auth
 
+import com.kelolakelas.app.core.cache.InMemoryLocalCacheStore
+import com.kelolakelas.app.core.cache.LocalCacheStore
 import com.kelolakelas.app.core.deeplink.DeepLinkRouter
 import com.kelolakelas.app.core.model.AuthMeResponse
 import com.kelolakelas.app.core.model.OwnMembershipResponse
@@ -11,9 +13,14 @@ import com.kelolakelas.app.core.network.ErrorMapper
 import com.kelolakelas.app.core.network.KelolaKelasApiClient
 import com.kelolakelas.app.core.push.ApiPushTokenAdapter
 import com.kelolakelas.app.core.push.PushRegistrationManager
+import com.kelolakelas.app.feature.chat.PushDeepLinkTarget
+import com.kelolakelas.app.feature.tenant.CrossTenantPushHandler
+import com.kelolakelas.app.feature.tenant.CrossTenantPushOutcome
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.UUID
 
 sealed class SessionUiState {
     data object Booting : SessionUiState()
@@ -26,6 +33,7 @@ sealed class SessionUiState {
         val activeMembership: OwnMembershipResponse?,
         val membershipError: String?,
     ) : SessionUiState()
+    data class PlatformAdminWebOnly(val user: AuthMeResponse) : SessionUiState()
     data class NoActiveMemberships(val user: AuthMeResponse) : SessionUiState()
 }
 
@@ -36,6 +44,7 @@ class SessionManager(
         appVersion = apiClient.config.appVersion,
     ),
     val deepLinkRouter: DeepLinkRouter = DeepLinkRouter(),
+    val cacheStore: LocalCacheStore = InMemoryLocalCacheStore(),
 ) {
     val tokenStore: TokenStore = apiClient.tokenStore
 
@@ -48,7 +57,17 @@ class SessionManager(
     private val _bannerMessage = MutableStateFlow<String?>(null)
     val bannerMessage: StateFlow<String?> = _bannerMessage.asStateFlow()
 
-    private val tenantTeardownHandlers = mutableListOf<() -> Unit>()
+    private val _bannerIsError = MutableStateFlow(true)
+    val bannerIsError: StateFlow<Boolean> = _bannerIsError.asStateFlow()
+
+    private val _pendingPushTarget = MutableStateFlow<PushDeepLinkTarget?>(null)
+    val pendingPushTarget: StateFlow<PushDeepLinkTarget?> = _pendingPushTarget.asStateFlow()
+
+    private val _pendingCrossTenantSwitch = MutableStateFlow<CrossTenantPushOutcome.RequireTenantSwitch?>(null)
+    val pendingCrossTenantSwitch: StateFlow<CrossTenantPushOutcome.RequireTenantSwitch?> =
+        _pendingCrossTenantSwitch.asStateFlow()
+
+    private val tenantTeardownHandlers = linkedMapOf<String, () -> Unit>()
 
     init {
         apiClient.refreshCoordinator.onSessionExpired = {
@@ -56,16 +75,79 @@ class SessionManager(
         }
     }
 
-    fun registerTenantTeardown(handler: () -> Unit) {
-        tenantTeardownHandlers.add(handler)
+    /**
+     * Registers a teardown callback executed on tenant switch or logout.
+     * Returns an unregister lambda to prevent handler accumulation across recompositions.
+     */
+    fun registerTenantTeardown(handler: () -> Unit): () -> Unit {
+        val key = UUID.randomUUID().toString()
+        synchronized(tenantTeardownHandlers) {
+            tenantTeardownHandlers[key] = handler
+        }
+        return {
+            synchronized(tenantTeardownHandlers) {
+                tenantTeardownHandlers.remove(key)
+            }
+        }
+    }
+
+    fun clearBanner() {
+        _bannerMessage.value = null
+    }
+
+    fun setInfoBanner(message: String) {
+        _bannerIsError.value = false
+        _bannerMessage.value = message
+    }
+
+    fun setErrorBanner(message: String) {
+        _bannerIsError.value = true
+        _bannerMessage.value = message
     }
 
     fun isAuthenticated(): Boolean = when (_state.value) {
         is SessionUiState.Parent,
         is SessionUiState.TenantOps,
+        is SessionUiState.PlatformAdminWebOnly,
         is SessionUiState.NoActiveMemberships,
         -> true
         else -> false
+    }
+
+    fun activeTenantId(): String? = when (val current = _state.value) {
+        is SessionUiState.TenantOps -> current.user.tenantId
+        else -> null
+    }
+
+    fun handlePushTarget(target: PushDeepLinkTarget) {
+        when (val outcome = CrossTenantPushHandler.evaluate(target, activeTenantId())) {
+            CrossTenantPushOutcome.OpenDirectly -> {
+                _pendingCrossTenantSwitch.value = null
+                _pendingPushTarget.value = target
+            }
+            is CrossTenantPushOutcome.RequireTenantSwitch -> {
+                _pendingCrossTenantSwitch.value = outcome
+            }
+        }
+    }
+
+    fun consumePendingPushTarget(): PushDeepLinkTarget? {
+        val target = _pendingPushTarget.value
+        _pendingPushTarget.value = null
+        return target
+    }
+
+    fun dismissCrossTenantSwitch() {
+        _pendingCrossTenantSwitch.value = null
+    }
+
+    suspend fun confirmCrossTenantSwitch() {
+        val pending = _pendingCrossTenantSwitch.value ?: return
+        _pendingCrossTenantSwitch.value = null
+        switchTenant(pending.targetTenantId)
+        if (_state.value is SessionUiState.TenantOps && activeTenantId() == pending.targetTenantId) {
+            _pendingPushTarget.value = pending.target
+        }
     }
 
     suspend fun bootstrap() {
@@ -77,6 +159,8 @@ class SessionManager(
         try {
             val me = apiClient.fetchMe()
             finishBootstrap(me)
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: ApiError) {
             if (error.isAuthFailure) {
                 handleSessionExpired()
@@ -87,10 +171,10 @@ class SessionManager(
         }
     }
 
-    suspend fun login(email: String, password: String) {
+    suspend fun login(email: String, password: String): Boolean {
         _isBusy.value = true
-        _bannerMessage.value = null
-        try {
+        clearBanner()
+        return try {
             val response = apiClient.login(email, password)
             tokenStore.save(
                 StoredTokens(
@@ -103,8 +187,12 @@ class SessionManager(
             )
             val me = apiClient.fetchMe()
             finishBootstrap(me)
+            true
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: Throwable) {
-            _bannerMessage.value = ErrorMapper.userMessage(error)
+            setErrorBanner(ErrorMapper.userMessage(error))
+            false
         } finally {
             _isBusy.value = false
         }
@@ -118,7 +206,7 @@ class SessionManager(
         phone: String?,
     ): Boolean {
         _isBusy.value = true
-        _bannerMessage.value = null
+        clearBanner()
         return try {
             apiClient.register(
                 RegisterRequest(
@@ -130,10 +218,12 @@ class SessionManager(
                     isParent = true,
                 )
             )
-            _bannerMessage.value = "Akun berhasil dibuat. Silakan masuk."
+            setInfoBanner("Akun berhasil dibuat. Silakan masuk.")
             true
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: Throwable) {
-            _bannerMessage.value = ErrorMapper.userMessage(error)
+            setErrorBanner(ErrorMapper.userMessage(error))
             false
         } finally {
             _isBusy.value = false
@@ -142,7 +232,7 @@ class SessionManager(
 
     suspend fun registerTenant(payload: RegisterTenantRequest): Boolean {
         _isBusy.value = true
-        _bannerMessage.value = null
+        clearBanner()
         return try {
             val response = apiClient.registerTenant(payload)
             if (!response.refreshToken.isNullOrEmpty()) {
@@ -158,11 +248,13 @@ class SessionManager(
                 val me = apiClient.fetchMe()
                 finishBootstrap(me)
             } else {
-                _bannerMessage.value = "Organisasi berhasil dibuat. Silakan masuk."
+                setInfoBanner("Organisasi berhasil dibuat. Silakan masuk.")
             }
             true
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: Throwable) {
-            _bannerMessage.value = ErrorMapper.userMessage(error)
+            setErrorBanner(ErrorMapper.userMessage(error))
             false
         } finally {
             _isBusy.value = false
@@ -171,13 +263,15 @@ class SessionManager(
 
     suspend fun requestPasswordReset(email: String): Boolean {
         _isBusy.value = true
-        _bannerMessage.value = null
+        clearBanner()
         return try {
             apiClient.requestPasswordReset(email)
-            _bannerMessage.value = "Jika email terdaftar, tautan reset kata sandi telah dikirim."
+            setInfoBanner("Jika email terdaftar, tautan reset kata sandi telah dikirim.")
             true
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: Throwable) {
-            _bannerMessage.value = ErrorMapper.userMessage(error)
+            setErrorBanner(ErrorMapper.userMessage(error))
             false
         } finally {
             _isBusy.value = false
@@ -186,16 +280,20 @@ class SessionManager(
 
     suspend fun confirmPasswordReset(token: String, password: String): Boolean {
         _isBusy.value = true
-        _bannerMessage.value = null
+        clearBanner()
         return try {
             apiClient.confirmPasswordReset(token, password)
+            pushManager.unregisterBeforeLogout()
             apiClient.refreshCoordinator.invalidateForLogout()
             runTenantTeardown()
-            deepLinkRouter.clearActiveRoute()
+            cacheStore.clearAll()
+            deepLinkRouter.clearAll()
             _state.value = SessionUiState.Unauthenticated("Kata sandi berhasil diperbarui. Silakan masuk kembali.")
             true
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: Throwable) {
-            _bannerMessage.value = ErrorMapper.userMessage(error)
+            setErrorBanner(ErrorMapper.userMessage(error))
             false
         } finally {
             _isBusy.value = false
@@ -204,15 +302,17 @@ class SessionManager(
 
     suspend fun switchTenant(tenantId: String) {
         _isBusy.value = true
-        _bannerMessage.value = null
+        clearBanner()
+        var tokenSwapped = false
         try {
             val switched = apiClient.switchTenant(tenantId)
             val existing = tokenStore.load() ?: run {
                 handleSessionExpired()
                 return
             }
-            // Teardown all old tenant state/caches/sockets BEFORE exposing the new tenant context.
+            // Teardown old tenant state/caches/sockets BEFORE exposing the new tenant context.
             runTenantTeardown()
+            cacheStore.clearAll()
             tokenStore.save(
                 existing.updatingAccessToken(
                     newAccessToken = switched.token,
@@ -220,10 +320,20 @@ class SessionManager(
                     accessExpiresAt = switched.accessExpiresAt,
                 )
             )
+            tokenSwapped = true
             val me = apiClient.fetchMe()
             finishBootstrap(me)
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: Throwable) {
-            _bannerMessage.value = ErrorMapper.userMessage(error)
+            if (error is ApiError && error.isAuthFailure) {
+                handleSessionExpired()
+            } else if (tokenSwapped) {
+                // Token already points to the new tenant; move to BootstrapError so UI never desyncs.
+                _state.value = SessionUiState.BootstrapError(ErrorMapper.userMessage(error))
+            } else {
+                setErrorBanner(ErrorMapper.userMessage(error))
+            }
         } finally {
             _isBusy.value = false
         }
@@ -238,6 +348,14 @@ class SessionManager(
         }
     }
 
+    suspend fun refreshAfterInvitationAccepted(tenantId: String? = null) {
+        if (!tenantId.isNullOrBlank()) {
+            switchTenant(tenantId)
+        } else {
+            bootstrap()
+        }
+    }
+
     suspend fun logout(allDevices: Boolean = false) {
         _isBusy.value = true
         try {
@@ -245,7 +363,11 @@ class SessionManager(
             runCatching { apiClient.logout(allDevices) }
             apiClient.refreshCoordinator.invalidateForLogout()
             runTenantTeardown()
+            cacheStore.clearAll()
             deepLinkRouter.clearAll()
+            _pendingPushTarget.value = null
+            _pendingCrossTenantSwitch.value = null
+            clearBanner()
             _state.value = SessionUiState.Unauthenticated(null)
         } finally {
             _isBusy.value = false
@@ -255,7 +377,10 @@ class SessionManager(
     private suspend fun handleSessionExpired() {
         apiClient.refreshCoordinator.invalidateForLogout()
         runTenantTeardown()
+        cacheStore.clearAll()
         deepLinkRouter.clearAll()
+        _pendingPushTarget.value = null
+        _pendingCrossTenantSwitch.value = null
         _state.value = SessionUiState.Unauthenticated(ErrorMapper.userMessage(ApiError.SessionExpired))
     }
 
@@ -277,6 +402,8 @@ class SessionManager(
 
         try {
             memberships = apiClient.fetchMemberships()
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: ApiError) {
             if (error.isAuthFailure) {
                 handleSessionExpired()
@@ -286,20 +413,28 @@ class SessionManager(
         }
 
         if (memberships.isEmpty() && membershipError == null) {
-            _state.value = SessionUiState.NoActiveMemberships(me)
+            _state.value = if (me.isPlatformAdmin) {
+                SessionUiState.PlatformAdminWebOnly(me)
+            } else {
+                SessionUiState.NoActiveMemberships(me)
+            }
             return
         }
 
-        try {
-            activeMembership = apiClient.fetchOwnMembership()
-        } catch (error: ApiError) {
-            if (error.isAuthFailure) {
-                handleSessionExpired()
-                return
+        if (membershipError == null) {
+            try {
+                activeMembership = apiClient.fetchOwnMembership()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: ApiError) {
+                if (error.isAuthFailure) {
+                    handleSessionExpired()
+                    return
+                }
+                // Fail-closed: navigation hides permission-gated items until verified.
+                activeMembership = null
+                membershipError = ErrorMapper.userMessage(error)
             }
-            // Fail-closed: navigation hides permission-gated items until verified.
-            activeMembership = null
-            membershipError = ErrorMapper.userMessage(error)
         }
 
         _state.value = SessionUiState.TenantOps(
@@ -311,6 +446,9 @@ class SessionManager(
     }
 
     private fun runTenantTeardown() {
-        tenantTeardownHandlers.forEach { it() }
+        val handlers = synchronized(tenantTeardownHandlers) {
+            tenantTeardownHandlers.values.toList()
+        }
+        handlers.forEach { it() }
     }
 }

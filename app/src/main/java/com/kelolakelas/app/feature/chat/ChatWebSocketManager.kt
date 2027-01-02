@@ -1,12 +1,21 @@
 package com.kelolakelas.app.feature.chat
 
 import com.kelolakelas.app.core.model.WsEventDto
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -14,6 +23,7 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.net.URLEncoder
+import kotlin.math.min
 
 enum class WsConnectionState {
     DISCONNECTED,
@@ -30,7 +40,6 @@ class OkHttpChatWsTransport(
     private val client: OkHttpClient,
 ) : ChatWsTransport {
     override fun connect(url: String, listener: WebSocketListener): WebSocket {
-        // Never send a browser Origin header on mobile WebSocket upgrades.
         val request = Request.Builder()
             .url(url)
             .removeHeader("Origin")
@@ -40,9 +49,8 @@ class OkHttpChatWsTransport(
 }
 
 /**
- * Shared foreground/background-aware WebSocket manager for Parent & Tenant chat.
- * Background (`ON_STOP`) closes the socket cleanly; foreground (`ON_START`) runs
- * REST catch-up first and then mints a fresh single-use ticket.
+ * Foreground/background-aware WebSocket manager with thread-safe state,
+ * exponential backoff reconnects, and periodic REST fallback polling.
  */
 class ChatWebSocketManager(
     private val apiBaseUrl: String,
@@ -50,35 +58,54 @@ class ChatWebSocketManager(
     private val restCatchUp: suspend () -> Unit,
     private val transport: ChatWsTransport,
     private val maxReconnectAttempts: Int = 3,
+    private val baseReconnectDelayMs: Long = 1_000L,
+    private val fallbackPollIntervalMs: Long = 10_000L,
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
 ) {
     private val json = Json { ignoreUnknownKeys = true }
+    private val mutex = Mutex()
 
-    private val _events = MutableSharedFlow<WsEventDto>(extraBufferCapacity = 32)
+    private val _events = MutableSharedFlow<WsEventDto>(extraBufferCapacity = 64)
     val events: SharedFlow<WsEventDto> = _events.asSharedFlow()
 
     private val _connectionState = MutableStateFlow(WsConnectionState.DISCONNECTED)
     val connectionState: StateFlow<WsConnectionState> = _connectionState.asStateFlow()
 
+    @Volatile
     private var activeSocket: WebSocket? = null
+    @Volatile
     private var inForeground = false
+    @Volatile
     private var consecutiveFailures = 0
+    private var reconnectJob: Job? = null
+    private var pollingJob: Job? = null
 
     suspend fun onForeground() {
-        inForeground = true
-        consecutiveFailures = 0
-        // Always catch up via REST before opening a fresh ticketed socket.
+        mutex.withLock {
+            inForeground = true
+            consecutiveFailures = 0
+            cancelJobsLocked()
+        }
         runCatching { restCatchUp() }
         connectFreshTicket()
     }
 
     fun onBackground() {
         inForeground = false
+        reconnectJob?.cancel()
+        reconnectJob = null
+        pollingJob?.cancel()
+        pollingJob = null
         closeInternal()
     }
 
     fun teardown() {
         inForeground = false
         consecutiveFailures = 0
+        reconnectJob?.cancel()
+        reconnectJob = null
+        pollingJob?.cancel()
+        pollingJob = null
         closeInternal()
     }
 
@@ -94,9 +121,13 @@ class ChatWebSocketManager(
     }
 
     private suspend fun connectFreshTicket() {
-        if (!inForeground) return
-        closeSocketOnly()
-        _connectionState.value = WsConnectionState.CONNECTING
+        val shouldConnect = mutex.withLock {
+            if (!inForeground) return@withLock false
+            closeSocketOnlyLocked()
+            _connectionState.value = WsConnectionState.CONNECTING
+            true
+        }
+        if (!shouldConnect) return
 
         val ticket = runCatching { mintTicket() }.getOrNull()
         if (ticket.isNullOrBlank()) {
@@ -106,11 +137,14 @@ class ChatWebSocketManager(
         if (!inForeground) return
 
         val url = buildWsUrl(ticket)
-        activeSocket = transport.connect(
+        val socket = transport.connect(
             url,
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
+                    if (!inForeground) return
                     consecutiveFailures = 0
+                    pollingJob?.cancel()
+                    pollingJob = null
                     _connectionState.value = WsConnectionState.CONNECTED
                 }
 
@@ -129,7 +163,7 @@ class ChatWebSocketManager(
                     }
                     if (!inForeground) {
                         _connectionState.value = WsConnectionState.DISCONNECTED
-                    } else if (code == 1008 || code != 1000) {
+                    } else if (code != 1000) {
                         handleConnectionFailure()
                     } else {
                         _connectionState.value = WsConnectionState.DISCONNECTED
@@ -148,24 +182,66 @@ class ChatWebSocketManager(
                 }
             },
         )
-    }
-
-    private fun handleConnectionFailure() {
-        consecutiveFailures += 1
-        _connectionState.value = if (consecutiveFailures >= maxReconnectAttempts) {
-            WsConnectionState.FALLBACK_POLLING
-        } else {
-            WsConnectionState.DISCONNECTED
+        mutex.withLock {
+            if (!inForeground) {
+                socket.close(1000, "lifecycle")
+            } else {
+                activeSocket = socket
+            }
         }
     }
 
-    private fun closeSocketOnly() {
+    private fun handleConnectionFailure() {
+        val failures = ++consecutiveFailures
+        if (failures >= maxReconnectAttempts) {
+            _connectionState.value = WsConnectionState.FALLBACK_POLLING
+            startFallbackPollingIfNeeded()
+        } else {
+            _connectionState.value = WsConnectionState.DISCONNECTED
+            scheduleReconnect(failures)
+        }
+    }
+
+    private fun scheduleReconnect(attempt: Int) {
+        if (!inForeground) return
+        reconnectJob?.cancel()
+        val shift = min(attempt - 1, 4)
+        val delayMs = baseReconnectDelayMs * (1L shl shift)
+        reconnectJob = scope.launch {
+            delay(delayMs)
+            if (inForeground) {
+                connectFreshTicket()
+            }
+        }
+    }
+
+    private fun startFallbackPollingIfNeeded() {
+        if (!inForeground || pollingJob?.isActive == true) return
+        pollingJob = scope.launch {
+            while (isActive && inForeground && _connectionState.value == WsConnectionState.FALLBACK_POLLING) {
+                delay(fallbackPollIntervalMs)
+                if (inForeground) {
+                    runCatching { restCatchUp() }
+                }
+            }
+        }
+    }
+
+    private fun cancelJobsLocked() {
+        reconnectJob?.cancel()
+        reconnectJob = null
+        pollingJob?.cancel()
+        pollingJob = null
+    }
+
+    private fun closeSocketOnlyLocked() {
         activeSocket?.close(1000, "lifecycle")
         activeSocket = null
     }
 
     private fun closeInternal() {
-        closeSocketOnly()
+        activeSocket?.close(1000, "lifecycle")
+        activeSocket = null
         _connectionState.value = WsConnectionState.DISCONNECTED
     }
 }

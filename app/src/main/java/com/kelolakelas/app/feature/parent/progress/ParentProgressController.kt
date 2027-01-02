@@ -22,10 +22,14 @@ data class AttendanceSummary(
 
 data class ParentProgressState(
     val isLoading: Boolean = false,
+    val activeStudentId: String? = null,
     val sessions: List<SessionDto> = emptyList(),
+    val sessionsPage: Int = 1,
     val attendances: List<AttendanceDto> = emptyList(),
     val attendanceSummary: AttendanceSummary = AttendanceSummary(),
     val reports: List<ReportDto> = emptyList(),
+    val reportsPage: Int = 1,
+    val activeReportDetail: ReportDto? = null,
     val hasMoreSessions: Boolean = false,
     val hasMoreReports: Boolean = false,
     val error: String? = null,
@@ -43,24 +47,83 @@ class ParentProgressController(
         val from = today.toString()
         val to = today.plusDays(13).toString()
 
-        _state.value = _state.value.copy(isLoading = true, error = null)
+        _state.value = _state.value.copy(isLoading = true, error = null, activeStudentId = studentId)
         try {
             val sessionsPage = api.listSessions(from = from, to = to, studentId = studentId, page = page, pageSize = 50)
             val attendancePage = api.listAttendance(studentId = studentId, page = 1, pageSize = 100)
             val reportsPage = api.listReports(studentId = studentId, page = page, pageSize = 50)
 
-            _state.value = ParentProgressState(
+            _state.value = _state.value.copy(
                 isLoading = false,
+                activeStudentId = studentId,
                 sessions = sessionsPage.items,
+                sessionsPage = sessionsPage.pagination.page,
                 attendances = attendancePage.items,
                 attendanceSummary = summarizeAttendance(attendancePage.items),
                 reports = reportsPage.items,
+                reportsPage = reportsPage.pagination.page,
                 hasMoreSessions = sessionsPage.pagination.page < sessionsPage.pagination.totalPages,
                 hasMoreReports = reportsPage.pagination.page < reportsPage.pagination.totalPages,
             )
         } catch (err: Throwable) {
             _state.value = _state.value.copy(isLoading = false, error = ErrorMapper.userMessage(err))
         }
+    }
+
+    suspend fun loadMoreSessions() {
+        val studentId = _state.value.activeStudentId ?: return
+        if (!_state.value.hasMoreSessions || _state.value.isLoading) return
+        val today = todayWibProvider()
+        val nextPage = _state.value.sessionsPage + 1
+        runCatching {
+            api.listSessions(
+                from = today.toString(),
+                to = today.plusDays(13).toString(),
+                studentId = studentId,
+                page = nextPage,
+                pageSize = 50,
+            )
+        }.onSuccess { page ->
+            _state.value = _state.value.copy(
+                sessions = (_state.value.sessions + page.items).distinctBy { it.id },
+                sessionsPage = page.pagination.page,
+                hasMoreSessions = page.pagination.page < page.pagination.totalPages,
+            )
+        }.onFailure { err ->
+            _state.value = _state.value.copy(error = ErrorMapper.userMessage(err))
+        }
+    }
+
+    suspend fun loadMoreReports() {
+        val studentId = _state.value.activeStudentId ?: return
+        if (!_state.value.hasMoreReports || _state.value.isLoading) return
+        val nextPage = _state.value.reportsPage + 1
+        runCatching {
+            api.listReports(studentId = studentId, page = nextPage, pageSize = 50)
+        }.onSuccess { page ->
+            _state.value = _state.value.copy(
+                reports = (_state.value.reports + page.items).distinctBy { it.id },
+                reportsPage = page.pagination.page,
+                hasMoreReports = page.pagination.page < page.pagination.totalPages,
+            )
+        }.onFailure { err ->
+            _state.value = _state.value.copy(error = ErrorMapper.userMessage(err))
+        }
+    }
+
+    suspend fun openReportDetail(reportId: String) {
+        _state.value = _state.value.copy(isLoading = true, error = null)
+        runCatching { api.getReport(reportId) }
+            .onSuccess { report ->
+                _state.value = _state.value.copy(isLoading = false, activeReportDetail = report)
+            }
+            .onFailure { err ->
+                _state.value = _state.value.copy(isLoading = false, error = ErrorMapper.userMessage(err))
+            }
+    }
+
+    fun closeReportDetail() {
+        _state.value = _state.value.copy(activeReportDetail = null)
     }
 
     fun clear() {

@@ -1,5 +1,6 @@
 package com.kelolakelas.app.feature.chat
 
+import com.kelolakelas.app.core.formatting.KelolaKelasFormatters
 import com.kelolakelas.app.core.model.ChatMessageDto
 import com.kelolakelas.app.core.model.ConversationDto
 import com.kelolakelas.app.core.model.WsEventDto
@@ -8,6 +9,7 @@ import com.kelolakelas.app.core.network.KelolaKelasApiClient
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.time.Instant
 import java.util.UUID
 
 sealed class PushDeepLinkTarget {
@@ -24,14 +26,25 @@ data class PendingDraft(
 
 data class ChatInboxState(
     val isLoading: Boolean = false,
+    val isLoadingOlder: Boolean = false,
     val conversations: List<ConversationDto> = emptyList(),
+    val inboxPage: Int = 1,
+    val hasMoreConversations: Boolean = false,
     val activeConversation: ConversationDto? = null,
     val messages: List<ChatMessageDto> = emptyList(),
+    val hasMoreOlderMessages: Boolean = false,
     val draftsByConversation: Map<String, PendingDraft> = emptyMap(),
     val error: String? = null,
 ) {
     val totalUnreadCount: Int
         get() = conversations.sumOf { it.unreadCount }
+
+    val unreadBadgeText: String?
+        get() = when {
+            totalUnreadCount <= 0 -> null
+            totalUnreadCount > 99 -> "99+"
+            else -> totalUnreadCount.toString()
+        }
 
     val canComposeInActiveConversation: Boolean
         get() = activeConversation?.isReadOnlyNotification == false
@@ -40,32 +53,47 @@ data class ChatInboxState(
 class ChatController(
     private val api: KelolaKelasApiClient,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
+    private val pageSize: Int = 50,
+    private val messagePageSize: Int = 50,
 ) {
     private val _state = MutableStateFlow(ChatInboxState())
     val state: StateFlow<ChatInboxState> = _state.asStateFlow()
 
     suspend fun loadInbox(page: Int = 1) {
         _state.value = _state.value.copy(isLoading = true, error = null)
-        runCatching { api.listConversations(page = page, pageSize = 50) }
+        runCatching { api.listConversations(page = page, pageSize = pageSize) }
             .onSuccess { list ->
-                _state.value = _state.value.copy(isLoading = false, conversations = list)
+                val merged = if (page <= 1) list else (_state.value.conversations + list).distinctBy { it.id }
+                _state.value = _state.value.copy(
+                    isLoading = false,
+                    conversations = merged,
+                    inboxPage = page,
+                    hasMoreConversations = list.size >= pageSize,
+                )
             }
             .onFailure { err ->
                 _state.value = _state.value.copy(isLoading = false, error = ErrorMapper.userMessage(err))
             }
     }
 
+    suspend fun loadMoreConversations() {
+        if (_state.value.isLoading || !_state.value.hasMoreConversations) return
+        loadInbox(page = _state.value.inboxPage + 1)
+    }
+
     suspend fun openConversation(conversationId: String) {
         _state.value = _state.value.copy(isLoading = true, error = null)
         runCatching {
             val conversation = api.getConversation(conversationId)
-            val messages = api.listMessages(conversationId, limit = 50)
+            val messages = api.listMessages(conversationId, limit = messagePageSize)
             conversation to messages
-        }.onSuccess { (conversation, messages) ->
+        }.onSuccess { (conversation, rawMessages) ->
+            val ordered = sortChronological(rawMessages)
             _state.value = _state.value.copy(
                 isLoading = false,
                 activeConversation = conversation,
-                messages = messages,
+                messages = ordered,
+                hasMoreOlderMessages = rawMessages.size >= messagePageSize,
             )
             runCatching { api.markConversationRead(conversationId) }
             _state.value = _state.value.copy(
@@ -78,12 +106,60 @@ class ChatController(
         }
     }
 
+    suspend fun createOrOpenConversation(kind: String, subjectId: String? = null): Boolean {
+        _state.value = _state.value.copy(isLoading = true, error = null)
+        return runCatching { api.createConversation(kind = kind, subjectId = subjectId) }.fold(
+            onSuccess = { conversation ->
+                val updatedList = (listOf(conversation) + _state.value.conversations).distinctBy { it.id }
+                _state.value = _state.value.copy(conversations = updatedList)
+                openConversation(conversation.id)
+                true
+            },
+            onFailure = { err ->
+                _state.value = _state.value.copy(isLoading = false, error = ErrorMapper.userMessage(err))
+                false
+            },
+        )
+    }
+
+    suspend fun loadOlderMessages() {
+        val activeId = _state.value.activeConversation?.id ?: return
+        val oldestId = _state.value.messages.firstOrNull()?.id ?: return
+        if (_state.value.isLoadingOlder || !_state.value.hasMoreOlderMessages) return
+
+        _state.value = _state.value.copy(isLoadingOlder = true, error = null)
+        runCatching { api.listMessages(activeId, limit = messagePageSize, before = oldestId) }
+            .onSuccess { older ->
+                val merged = sortChronological((older + _state.value.messages).distinctBy { it.id })
+                _state.value = _state.value.copy(
+                    isLoadingOlder = false,
+                    messages = merged,
+                    hasMoreOlderMessages = older.size >= messagePageSize,
+                )
+            }
+            .onFailure { err ->
+                _state.value = _state.value.copy(isLoadingOlder = false, error = ErrorMapper.userMessage(err))
+            }
+    }
+
+    fun closeActiveConversation() {
+        _state.value = _state.value.copy(
+            activeConversation = null,
+            messages = emptyList(),
+            hasMoreOlderMessages = false,
+            error = null,
+        )
+    }
+
     suspend fun catchUpActiveConversation() {
         val activeId = _state.value.activeConversation?.id
-        loadInbox()
+        loadInbox(page = 1)
         if (activeId != null) {
-            runCatching { api.listMessages(activeId, limit = 50) }
-                .onSuccess { fresh -> _state.value = _state.value.copy(messages = fresh) }
+            runCatching { api.listMessages(activeId, limit = messagePageSize) }
+                .onSuccess { fresh ->
+                    val merged = sortChronological((_state.value.messages + fresh).distinctBy { it.id })
+                    _state.value = _state.value.copy(messages = merged)
+                }
         }
     }
 
@@ -122,15 +198,22 @@ class ChatController(
             api.sendMessage(conversationId, trimmed, clientMessageId)
         }.fold(
             onSuccess = { saved ->
-                val merged = (listOf(saved) + _state.value.messages).distinctBy { it.id }
+                val merged = sortChronological((_state.value.messages + saved).distinctBy { it.id })
+                val updatedConversations = _state.value.conversations.map {
+                    if (it.id == conversationId) {
+                        it.copy(lastMessage = saved, lastMessageAt = saved.createdAt)
+                    } else {
+                        it
+                    }
+                }
                 _state.value = _state.value.copy(
                     messages = merged,
+                    conversations = updatedConversations,
                     draftsByConversation = _state.value.draftsByConversation - conversationId,
                 )
                 true
             },
             onFailure = { err ->
-                // Preserve draft and clientMessageId for idempotent retry.
                 _state.value = _state.value.copy(error = ErrorMapper.userMessage(err))
                 false
             },
@@ -141,10 +224,34 @@ class ChatController(
         when (event.type) {
             "message.created" -> {
                 val msg = event.message ?: return
-                if (_state.value.activeConversation?.id == event.conversationId) {
-                    val merged = (listOf(msg) + _state.value.messages).distinctBy { it.id }
-                    _state.value = _state.value.copy(messages = merged)
+                val isActive = _state.value.activeConversation?.id == event.conversationId
+                val updatedMessages = if (isActive) {
+                    sortChronological((_state.value.messages + msg).distinctBy { it.id })
+                } else {
+                    _state.value.messages
                 }
+                var found = false
+                val updatedConversations = _state.value.conversations.map { conv ->
+                    if (conv.id == event.conversationId) {
+                        found = true
+                        conv.copy(
+                            lastMessage = msg,
+                            lastMessageAt = msg.createdAt,
+                            unreadCount = if (isActive) 0 else conv.unreadCount + 1,
+                        )
+                    } else {
+                        conv
+                    }
+                }
+                val sortedConversations = if (found) {
+                    updatedConversations.sortedByDescending { parseTimestamp(it.lastMessageAt ?: it.createdAt) }
+                } else {
+                    updatedConversations
+                }
+                _state.value = _state.value.copy(
+                    messages = updatedMessages,
+                    conversations = sortedConversations,
+                )
             }
             "conversation.read" -> {
                 _state.value = _state.value.copy(
@@ -156,6 +263,10 @@ class ChatController(
         }
     }
 
+    fun clearError() {
+        _state.value = _state.value.copy(error = null)
+    }
+
     fun clear() {
         _state.value = ChatInboxState()
     }
@@ -163,8 +274,14 @@ class ChatController(
     companion object {
         const val MAX_USER_MESSAGE_CODE_POINTS = 2000
 
+        private fun parseTimestamp(raw: String?): Instant =
+            raw?.let { KelolaKelasFormatters.parseRfc3339(it) } ?: Instant.EPOCH
+
+        fun sortChronological(messages: List<ChatMessageDto>): List<ChatMessageDto> =
+            messages.sortedBy { parseTimestamp(it.createdAt) }
+
         fun routeFromPushPayload(data: Map<String, String>): PushDeepLinkTarget? {
-            val kind = data["kind"]?.lowercase() ?: return null
+            val kind = (data["kind"] ?: data["type"])?.lowercase() ?: return null
             val tenantId = data["tenant_id"]?.takeIf { it.isNotBlank() }
             return when {
                 kind == "chat_message" || kind == "system_notification" || kind == "payment_link" -> {
@@ -172,7 +289,8 @@ class ChatController(
                     PushDeepLinkTarget.ChatConversation(convId, tenantId)
                 }
                 kind == "schedule_request" -> {
-                    PushDeepLinkTarget.ScheduleRequestDetail(data["request_id"], tenantId)
+                    val reqId = data["request_id"] ?: data["schedule_request_id"]
+                    PushDeepLinkTarget.ScheduleRequestDetail(reqId, tenantId)
                 }
                 kind.startsWith("billing_") -> {
                     if (!data["transaction_id"].isNullOrBlank()) {
