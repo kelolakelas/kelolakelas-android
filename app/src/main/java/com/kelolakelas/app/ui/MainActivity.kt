@@ -60,7 +60,7 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
     val sessionManager: SessionManager
 
     init {
-        val config = AppConfig.fromBuildConfig()
+        val config = AppConfig()
         val tokenStore = EncryptedKeystoreTokenStore(application.applicationContext)
         val cacheStore = FileLocalCacheStore(application.cacheDir)
         val apiClient = KelolaKelasApiClient(config = config, tokenStore = tokenStore)

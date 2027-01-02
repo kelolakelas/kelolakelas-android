@@ -253,8 +253,8 @@ fun <T> FilterChipRow(
     items: List<T>,
     selected: T,
     label: (T) -> String,
-    onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
+    onSelect: (T) -> Unit,
 ) {
     Row(
         modifier = modifier
