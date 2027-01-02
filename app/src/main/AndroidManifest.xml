@@ -6,6 +6,8 @@
 
     <application
         android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.KelolaKelas">
@@ -28,6 +30,8 @@
                 <data android:scheme="https" android:host="www.kelolakelas.com" android:pathPrefix="/invitations" />
                 <data android:scheme="https" android:host="www.kelolakelas.com" android:pathPrefix="/dashboard/parent/enrollments" />
                 <data android:scheme="https" android:host="www.kelolakelas.com" android:pathPrefix="/dashboard/parent/chat" />
+                <data android:scheme="https" android:host="www.kelolakelas.com" android:pathPrefix="/kelas" />
+                <data android:scheme="https" android:host="www.kelolakelas.com" android:pathPrefix="/tenant" />
             </intent-filter>
 
             <intent-filter android:autoVerify="true">
@@ -38,6 +42,8 @@
                 <data android:scheme="https" android:host="kelolakelas.com" android:pathPrefix="/invitations" />
                 <data android:scheme="https" android:host="kelolakelas.com" android:pathPrefix="/dashboard/parent/enrollments" />
                 <data android:scheme="https" android:host="kelolakelas.com" android:pathPrefix="/dashboard/parent/chat" />
+                <data android:scheme="https" android:host="kelolakelas.com" android:pathPrefix="/kelas" />
+                <data android:scheme="https" android:host="kelolakelas.com" android:pathPrefix="/tenant" />
             </intent-filter>
 
             <intent-filter>

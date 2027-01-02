@@ -8,7 +8,9 @@ import java.net.URLDecoder
 
 sealed class AppRoute(val requiresAuthentication: Boolean) {
     data class ResetPassword(val token: String) : AppRoute(requiresAuthentication = false)
-    data class Invitation(val token: String) : AppRoute(requiresAuthentication = true)
+    data class Invitation(val token: String) : AppRoute(requiresAuthentication = false)
+    data class CatalogClass(val classId: String) : AppRoute(requiresAuthentication = false)
+    data class TenantPublic(val tenantId: String) : AppRoute(requiresAuthentication = false)
     data class ParentEnrollments(val enrollmentId: String?) : AppRoute(requiresAuthentication = true)
     data class ParentChat(val conversationId: String?) : AppRoute(requiresAuthentication = true)
 }
@@ -42,7 +44,7 @@ object DeepLinkParser {
         }
 
         if (segments.size == 2 && segments[0] == "invitations") {
-            if (segments[1] == "accept") {
+            if (segments[1] == "accept" || segments[1] == "verify") {
                 val token = query["token"]?.trim()?.takeIf { it.isNotEmpty() } ?: return null
                 return AppRoute.Invitation(token)
             }
@@ -55,13 +57,23 @@ object DeepLinkParser {
             return AppRoute.Invitation(token)
         }
 
+        if (segments.size == 2 && segments[0] == "kelas") {
+            val classId = segments[1].trim().takeIf { it.isNotEmpty() } ?: return null
+            return AppRoute.CatalogClass(classId)
+        }
+
+        if (segments.size == 2 && segments[0] == "tenant") {
+            val tenantId = segments[1].trim().takeIf { it.isNotEmpty() } ?: return null
+            return AppRoute.TenantPublic(tenantId)
+        }
+
         if (segments == listOf("dashboard", "parent", "enrollments")) {
             val id = (query["enrollment_id"] ?: query["id"])?.trim()?.takeIf { it.isNotEmpty() }
             return AppRoute.ParentEnrollments(id)
         }
 
         if (segments == listOf("dashboard", "parent", "chat")) {
-            val id = (query["conversation_id"] ?: query["id"])?.trim()?.takeIf { it.isNotEmpty() }
+            val id = (query["conversation_id"] ?: query["conversation"] ?: query["id"])?.trim()?.takeIf { it.isNotEmpty() }
             return AppRoute.ParentChat(id)
         }
 
@@ -74,8 +86,8 @@ object DeepLinkParser {
         for (pair in rawQuery.split("&")) {
             val idx = pair.indexOf('=')
             if (idx <= 0) continue
-            val key = URLDecoder.decode(pair.substring(0, idx), Charsets.UTF_8.name())
-            val value = URLDecoder.decode(pair.substring(idx + 1), Charsets.UTF_8.name())
+            val key = runCatching { URLDecoder.decode(pair.substring(0, idx), Charsets.UTF_8.name()) }.getOrNull() ?: continue
+            val value = runCatching { URLDecoder.decode(pair.substring(idx + 1), Charsets.UTF_8.name()) }.getOrNull() ?: continue
             map[key] = value
         }
         return map

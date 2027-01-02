@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Graduation cap mortarboard -->
+    <path
+        android:fillColor="#31423C"
+        android:strokeColor="#17231F"
+        android:strokeWidth="2.5"
+        android:strokeLineJoin="round"
+        android:pathData="M54,28 L82,40 L54,51 L26,40 Z" />
+    <!-- Tassel -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#F3D18B"
+        android:strokeWidth="2.5"
+        android:strokeLineCap="round"
+        android:pathData="M78,42 L78,55" />
+    <path
+        android:fillColor="#F3D18B"
+        android:pathData="M78,55 m-2.5,0 a2.5,2.5 0,1 0,5 0 a2.5,2.5 0,1 0,-5 0" />
+    <!-- Friendly square body / face -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:strokeColor="#17231F"
+        android:strokeWidth="3"
+        android:pathData="M34,48 L74,48 Q79,48 79,53 L79,72 Q79,78 73,78 L35,78 Q29,78 29,72 L29,53 Q29,48 34,48 Z" />
+    <!-- Eyes -->
+    <path
+        android:fillColor="#17231F"
+        android:pathData="M44,61 m-3,0 a3,3 0,1 0,6 0 a3,3 0,1 0,-6 0" />
+    <path
+        android:fillColor="#17231F"
+        android:pathData="M64,61 m-3,0 a3,3 0,1 0,6 0 a3,3 0,1 0,-6 0" />
+    <!-- Cheeks -->
+    <path
+        android:fillColor="#F2BD94"
+        android:pathData="M38,67 m-3.5,0 a3.5,2.2 0,1 0,7 0 a3.5,2.2 0,1 0,-7 0" />
+    <path
+        android:fillColor="#F2BD94"
+        android:pathData="M70,67 m-3.5,0 a3.5,2.2 0,1 0,7 0 a3.5,2.2 0,1 0,-7 0" />
+    <!-- Smile -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#17231F"
+        android:strokeWidth="2.5"
+        android:strokeLineCap="round"
+        android:pathData="M47,68 Q54,74 61,68" />
+</vector>

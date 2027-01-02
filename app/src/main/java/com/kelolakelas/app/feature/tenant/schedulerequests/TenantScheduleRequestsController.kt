@@ -14,7 +14,9 @@ import kotlinx.coroutines.flow.asStateFlow
 
 data class ScheduleRequestsState(
     val isLoading: Boolean = false,
+    val statusFilter: String = "pending",
     val requests: List<ScheduleRequestDto> = emptyList(),
+    val pendingBadgeCount: Int = 0,
     val activeRequest: ScheduleRequestDto? = null,
     val selectedSlotIndexes: Set<Int> = emptySet(),
     val sendingPaymentLinkIds: Set<String> = emptySet(),
@@ -22,7 +24,7 @@ data class ScheduleRequestsState(
     val error: String? = null,
 ) {
     val pendingCount: Int
-        get() = requests.count { it.status.equals("pending", ignoreCase = true) }
+        get() = if (statusFilter == "pending") requests.count { it.status.equals("pending", ignoreCase = true) } else pendingBadgeCount
 
     val pendingBadgeText: String?
         get() = formatBadgeCount(pendingCount)
@@ -40,7 +42,8 @@ data class ScheduleRequestsState(
         }
 
     companion object {
-        // KEL-218 parity: cap pending badge at 99+.
+        val STATUS_FILTERS = listOf("pending", "approved", "rejected", "declined", "cancelled", "all")
+
         fun formatBadgeCount(count: Int): String? = when {
             count <= 0 -> null
             count > 99 -> "99+"
@@ -53,15 +56,29 @@ class TenantScheduleRequestsController(private val api: KelolaKelasApiClient) {
     private val _state = MutableStateFlow(ScheduleRequestsState())
     val state: StateFlow<ScheduleRequestsState> = _state.asStateFlow()
 
-    suspend fun loadRequests(gate: PermissionGate) {
+    suspend fun loadRequests(gate: PermissionGate, statusFilter: String = _state.value.statusFilter) {
         if (!gate.canViewScheduleRequests) {
             _state.value = ScheduleRequestsState()
             return
         }
-        _state.value = _state.value.copy(isLoading = true, error = null)
-        runCatching { api.listScheduleRequests() }
-            .onSuccess { list -> _state.value = _state.value.copy(isLoading = false, requests = list) }
-            .onFailure { err -> _state.value = _state.value.copy(isLoading = false, error = ErrorMapper.userMessage(err)) }
+        val queryStatus = if (statusFilter == "all") null else statusFilter
+        _state.value = _state.value.copy(isLoading = true, error = null, statusFilter = statusFilter)
+        runCatching { api.listScheduleRequests(status = queryStatus) }
+            .onSuccess { list ->
+                val badgeCount = if (statusFilter == "pending") {
+                    list.count { it.status.equals("pending", ignoreCase = true) }
+                } else {
+                    _state.value.pendingBadgeCount
+                }
+                _state.value = _state.value.copy(
+                    isLoading = false,
+                    requests = list,
+                    pendingBadgeCount = badgeCount,
+                )
+            }
+            .onFailure { err ->
+                _state.value = _state.value.copy(isLoading = false, error = ErrorMapper.userMessage(err))
+            }
     }
 
     fun openRequest(request: ScheduleRequestDto) {
@@ -73,11 +90,15 @@ class TenantScheduleRequestsController(private val api: KelolaKelasApiClient) {
         )
     }
 
-    /**
-     * KEL-229 / KEL-230 subset selection:
-     * - N == 1 behaves as radio selection (single choice).
-     * - N > 1 behaves as multi-select capped at N.
-     */
+    fun closeRequest() {
+        _state.value = _state.value.copy(
+            activeRequest = null,
+            selectedSlotIndexes = emptySet(),
+            feedbackMessage = null,
+            error = null,
+        )
+    }
+
     fun toggleSlotSelection(index: Int) {
         val req = _state.value.activeRequest ?: return
         if (index !in req.slots.indices) return
@@ -108,13 +129,16 @@ class TenantScheduleRequestsController(private val api: KelolaKelasApiClient) {
         _state.value = _state.value.copy(isLoading = true, error = null)
         return runCatching { api.approveScheduleRequest(req.id, payload) }.fold(
             onSuccess = {
-                _state.value = _state.value.copy(isLoading = false, feedbackMessage = "Permintaan jadwal berhasil disetujui.")
+                _state.value = _state.value.copy(
+                    isLoading = false,
+                    activeRequest = req.copy(status = "approved"),
+                    feedbackMessage = "Permintaan jadwal berhasil disetujui.",
+                )
                 loadRequests(gate)
                 true
             },
             onFailure = { err ->
                 if (err is ApiError.Conflict) {
-                    // KEL-230 stale/conflict recovery: reload the authoritative request state.
                     runCatching { api.getScheduleRequest(req.id) }
                         .onSuccess { fresh ->
                             _state.value = _state.value.copy(
@@ -142,18 +166,27 @@ class TenantScheduleRequestsController(private val api: KelolaKelasApiClient) {
     ): Boolean {
         if (!gate.canDecideScheduleRequests) return false
         val req = _state.value.activeRequest ?: return false
+        val trimmedReason = reason?.trim()?.takeIf { it.isNotEmpty() }
+        if (trimmedReason != null && trimmedReason.codePointCount(0, trimmedReason.length) > 2000) {
+            _state.value = _state.value.copy(error = "Alasan penolakan maksimal 2000 karakter.")
+            return false
+        }
         _state.value = _state.value.copy(isLoading = true, error = null)
         return runCatching {
             api.rejectScheduleRequest(
                 req.id,
                 RejectScheduleRequestPayload(
-                    reason = reason?.trim()?.takeIf { it.isNotEmpty() },
+                    reason = trimmedReason,
                     recommendedSlots = recommendedSlots?.takeIf { it.isNotEmpty() },
                 ),
             )
         }.fold(
             onSuccess = {
-                _state.value = _state.value.copy(isLoading = false, feedbackMessage = "Permintaan jadwal telah ditolak.")
+                _state.value = _state.value.copy(
+                    isLoading = false,
+                    activeRequest = req.copy(status = "rejected", rejectionReason = trimmedReason),
+                    feedbackMessage = "Permintaan jadwal telah ditolak.",
+                )
                 loadRequests(gate)
                 true
             },
@@ -164,9 +197,6 @@ class TenantScheduleRequestsController(private val api: KelolaKelasApiClient) {
         )
     }
 
-    /**
-     * Guards against double-tap while the payment-link request is in flight.
-     */
     suspend fun sendPaymentLink(requestId: String, gate: PermissionGate): Boolean {
         if (!gate.canSendPaymentLink) return false
         if (requestId in _state.value.sendingPaymentLinkIds) return false

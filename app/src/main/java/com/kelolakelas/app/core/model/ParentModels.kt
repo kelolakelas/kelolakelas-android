@@ -140,6 +140,8 @@ data class EnrollmentDto(
     @SerialName("private_schedules") val privateSchedules: List<PrivateScheduleDto>? = null,
     @SerialName("joined_at") val joinedAt: String? = null,
     @SerialName("updated_at") val updatedAt: String? = null,
+    @SerialName("class") val classInfo: ClassSummaryDto? = null,
+    val student: StudentDto? = null,
 )
 
 @Serializable
@@ -153,6 +155,9 @@ data class BillingTransactionDto(
     @SerialName("subtotal_amount") val subtotalAmount: Long = 0,
     @SerialName("discount_amount") val discountAmount: Long = 0,
     @SerialName("gross_amount") val grossAmount: Long = 0,
+    @SerialName("platform_fee") val platformFee: Long = 0,
+    @SerialName("payment_gateway_fee") val paymentGatewayFee: Long = 0,
+    @SerialName("net_amount") val netAmount: Long = 0,
     val currency: String = "IDR",
     val status: String = "",
     @SerialName("payment_method") val paymentMethod: String? = null,

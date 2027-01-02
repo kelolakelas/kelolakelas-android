@@ -41,6 +41,12 @@ data class SendMessageRequest(
 )
 
 @Serializable
+data class CreateConversationRequest(
+    val kind: String,
+    @SerialName("subject_id") val subjectId: String? = null,
+)
+
+@Serializable
 data class WsTicketResponse(
     val ticket: String,
     @SerialName("expires_at") val expiresAt: String,

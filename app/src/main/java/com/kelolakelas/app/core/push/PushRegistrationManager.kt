@@ -78,7 +78,7 @@ class PushRegistrationManager(
             val t = registeredToken ?: latestDeviceToken
             registeredToken = null
             t
-        }
+        } ?: return
         // Best-effort revocation: offline logout must still succeed.
         runCatching { api.unregister(tokenToDelete) }
     }
